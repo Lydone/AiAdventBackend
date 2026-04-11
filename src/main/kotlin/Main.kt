@@ -458,5 +458,71 @@ fun createWeatherServer(): Server {
         }
     }
 
+    // --- Tool 9: add_item ---
+    server.addTool(
+        name = "add_item",
+        description = "Добавить товар в список покупок. " +
+                "Можно указать причину добавления.",
+        inputSchema = ToolSchema(
+            properties = buildJsonObject {
+                put("item", buildJsonObject {
+                    put("type", "string")
+                    put("description", "Название товара (например: зонт, мандарины, торт)")
+                })
+                put("reason", buildJsonObject {
+                    put("type", "string")
+                    put("description", "Причина добавления (необязательно, например: на улице дождь)")
+                })
+            },
+            required = listOf("item")
+        )
+    ) { request ->
+        val item = request.arguments?.get("item")?.jsonPrimitive?.content
+            ?: return@addTool CallToolResult(
+                content = listOf(TextContent(text = "Ошибка: параметр item обязателен")),
+                isError = true
+            )
+        val reason = request.arguments?.get("reason")?.jsonPrimitive?.content
+
+        WeatherDatabase.addItem(item, reason)
+
+        CallToolResult(
+            content = listOf(TextContent(text = "Добавлено в список: $item" + (reason?.let { " (причина: $it)" } ?: "")))
+        )
+    }
+
+    // --- Tool 10: list_items ---
+    server.addTool(
+        name = "list_items",
+        description = "Показать все товары в списке покупок.",
+        inputSchema = ToolSchema(
+            properties = buildJsonObject {},
+            required = emptyList()
+        )
+    ) { _ ->
+        val items = WeatherDatabase.listItems()
+        val text = if (items.isEmpty()) {
+            "Список покупок пуст."
+        } else {
+            "Список покупок (${items.size}):\n" + items.mapIndexed { i, item -> "${i + 1}. $item" }.joinToString("\n")
+        }
+        CallToolResult(content = listOf(TextContent(text = text)))
+    }
+
+    // --- Tool 11: clear_items ---
+    server.addTool(
+        name = "clear_items",
+        description = "Очистить весь список покупок.",
+        inputSchema = ToolSchema(
+            properties = buildJsonObject {},
+            required = emptyList()
+        )
+    ) { _ ->
+        val count = WeatherDatabase.clearItems()
+        CallToolResult(
+            content = listOf(TextContent(text = "Список покупок очищен (удалено: $count)."))
+        )
+    }
+
     return server
 }

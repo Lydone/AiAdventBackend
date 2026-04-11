@@ -41,6 +41,16 @@ object WeatherDatabase {
                 )
                 """.trimIndent()
             )
+            stmt.executeUpdate(
+                """
+                    CREATE TABLE IF NOT EXISTS shopping_list (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    item TEXT NOT NULL,
+                    reason TEXT,
+                    added_at INTEGER NOT NULL DEFAULT (strftime('%s','now'))
+            )
+                """.trimIndent()
+            )
         }
     }
 
@@ -210,6 +220,39 @@ object WeatherDatabase {
                 firstRecordedAt = rs.getLong("first_at"),
                 lastRecordedAt = rs.getLong("last_at")
             )
+        }
+    }
+
+    // --- Shopping list ---
+
+    fun addItem(item: String, reason: String?) {
+        connection.prepareStatement(
+            "INSERT INTO shopping_list (item, reason) VALUES (?, ?)"
+        ).use { ps ->
+            ps.setString(1, item)
+            ps.setString(2, reason)
+            ps.executeUpdate()
+        }
+    }
+
+    fun listItems(): List<String> {
+        val items = mutableListOf<String>()
+        connection.createStatement().use { stmt ->
+            val rs = stmt.executeQuery(
+                "SELECT item, reason FROM shopping_list ORDER BY added_at ASC"
+            )
+            while (rs.next()) {
+                val item = rs.getString("item")
+                val reason = rs.getString("reason")
+                items.add(if (reason != null) "$item ($reason)" else item)
+            }
+        }
+        return items
+    }
+
+    fun clearItems(): Int {
+        connection.createStatement().use { stmt ->
+            return stmt.executeUpdate("DELETE FROM shopping_list")
         }
     }
 
