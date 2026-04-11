@@ -32,4 +32,6 @@ dependencies {
 
     // SLF4J for logging
     implementation("org.slf4j:slf4j-simple:2.0.17")
+
+    implementation("org.xerial:sqlite-jdbc:3.49.1.0")
 }
