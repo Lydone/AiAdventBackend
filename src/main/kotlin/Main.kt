@@ -15,6 +15,9 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.int
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
+import java.io.File
+import java.time.LocalDateTime
+import java.time.format.DateTimeFormatter
 
 fun main() {
     val port = 3001
@@ -23,10 +26,14 @@ fun main() {
     WeatherDatabase.init()
     WeatherScheduler.start(CoroutineScope(Dispatchers.Default))
 
+    // Ensure reports directory exists
+    File("reports").mkdirs()
+
     println("=== Weather MCP Server ===")
     println("Port: $port")
     println("Endpoint: http://0.0.0.0:$port/mcp")
-    println("Tools: get_weather, get_forecast, start_monitoring, stop_monitoring, get_weather_summary")
+    println("Tools: get_weather, get_forecast, start_monitoring, stop_monitoring, get_weather_summary,")
+    println("       collect_weather_data, summarize_data, save_report")
     println()
 
     embeddedServer(CIO, host = "0.0.0.0", port = port) {
@@ -40,7 +47,7 @@ fun createWeatherServer(): Server {
     val server = Server(
         serverInfo = Implementation(
             name = "weather-mcp-server",
-            version = "2.0.0"
+            version = "3.0.0"
         ),
         options = ServerOptions(
             capabilities = ServerCapabilities(
@@ -279,6 +286,176 @@ fun createWeatherServer(): Server {
         }
 
         CallToolResult(content = listOf(TextContent(text = text)))
+    }
+
+    // --- Tool 6: collect_weather_data ---
+    server.addTool(
+        name = "collect_weather_data",
+        description = "Собрать текущую погоду для нескольких городов одним запросом. " +
+                "Это первый шаг пайплайна: сбор данных. " +
+                "Результат можно передать в summarize_data для создания сводки.",
+        inputSchema = ToolSchema(
+            properties = buildJsonObject {
+                put("cities", buildJsonObject {
+                    put("type", "string")
+                    put("description", "Список городов через запятую (например: Москва, Berlin, Tokyo)")
+                })
+            },
+            required = listOf("cities")
+        )
+    ) { request ->
+        val citiesRaw = request.arguments?.get("cities")?.jsonPrimitive?.content
+            ?: return@addTool CallToolResult(
+                content = listOf(TextContent(text = "Ошибка: параметр cities обязателен")),
+                isError = true
+            )
+
+        val cityList = citiesRaw.split(",").map { it.trim() }.filter { it.isNotEmpty() }
+        if (cityList.isEmpty()) {
+            return@addTool CallToolResult(
+                content = listOf(TextContent(text = "Ошибка: укажите хотя бы один город")),
+                isError = true
+            )
+        }
+
+        val results = buildString {
+            appendLine("=== Сбор погоды: ${cityList.size} городов ===")
+            appendLine("Время: ${LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm"))}")
+            appendLine()
+
+            for (city in cityList) {
+                try {
+                    val location = OpenMeteoClient.geocode(city)
+                    val weather = OpenMeteoClient.currentWeather(location.latitude, location.longitude)
+                    appendLine("${location.name}, ${location.country}:")
+                    appendLine("  ${weather.description}, ${weather.temperature}°C")
+                    appendLine("  Влажность: ${weather.humidity}%, Ветер: ${weather.windSpeed} км/ч")
+                } catch (e: Exception) {
+                    appendLine("$city: ошибка — ${e.message}")
+                }
+                appendLine()
+            }
+        }
+
+        CallToolResult(content = listOf(TextContent(text = results)))
+    }
+
+    // --- Tool 7: summarize_data ---
+    server.addTool(
+        name = "summarize_data",
+        description = "Создать краткую сводку из переданных данных. " +
+                "Это второй шаг пайплайна: обработка. " +
+                "Принимает текст (например, результат collect_weather_data) и формирует сжатое резюме. " +
+                "Результат можно передать в save_report для сохранения.",
+        inputSchema = ToolSchema(
+            properties = buildJsonObject {
+                put("text", buildJsonObject {
+                    put("type", "string")
+                    put("description", "Текст данных для создания сводки")
+                })
+                put("title", buildJsonObject {
+                    put("type", "string")
+                    put("description", "Заголовок сводки (необязательно)")
+                })
+            },
+            required = listOf("text")
+        )
+    ) { request ->
+        val text = request.arguments?.get("text")?.jsonPrimitive?.content
+            ?: return@addTool CallToolResult(
+                content = listOf(TextContent(text = "Ошибка: параметр text обязателен")),
+                isError = true
+            )
+
+        val title = request.arguments?.get("title")?.jsonPrimitive?.content
+            ?: "Сводка"
+
+        // Server-side summarization: extract key data points
+        val lines = text.lines().filter { it.isNotBlank() }
+        val cities = mutableListOf<String>()
+        val temps = mutableListOf<Double>()
+
+        for (line in lines) {
+            if (line.matches(Regex("^[A-Za-zА-Яа-яёЁ\\s]+,.*:$"))) {
+                cities.add(line.removeSuffix(":").trim())
+            }
+            val tempMatch = Regex("(-?\\d+\\.?\\d*)°C").find(line)
+            if (tempMatch != null) {
+                temps.add(tempMatch.groupValues[1].toDouble())
+            }
+        }
+
+        val summary = buildString {
+            appendLine("=== $title ===")
+            appendLine("Время: ${LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm"))}")
+            appendLine()
+            if (cities.isNotEmpty()) {
+                appendLine("Города: ${cities.joinToString(", ")}")
+            }
+            if (temps.isNotEmpty()) {
+                appendLine("Температуры: ${temps.joinToString(", ") { "${"%.1f".format(it)}°C" }}")
+                appendLine("Средняя: ${"%.1f".format(temps.average())}°C")
+                appendLine("Мин: ${"%.1f".format(temps.min())}°C")
+                appendLine("Макс: ${"%.1f".format(temps.max())}°C")
+            }
+            appendLine()
+            appendLine("--- Исходные данные ---")
+            append(text)
+        }
+
+        CallToolResult(content = listOf(TextContent(text = summary)))
+    }
+
+    // --- Tool 8: save_report ---
+    server.addTool(
+        name = "save_report",
+        description = "Сохранить текст в файл-отчёт на сервере. " +
+                "Это третий шаг пайплайна: сохранение результата. " +
+                "Принимает текст (например, результат summarize_data) и имя файла.",
+        inputSchema = ToolSchema(
+            properties = buildJsonObject {
+                put("text", buildJsonObject {
+                    put("type", "string")
+                    put("description", "Текст отчёта для сохранения")
+                })
+                put("filename", buildJsonObject {
+                    put("type", "string")
+                    put("description", "Имя файла (без пути, например: weather_report.txt). По умолчанию генерируется автоматически.")
+                })
+            },
+            required = listOf("text")
+        )
+    ) { request ->
+        val text = request.arguments?.get("text")?.jsonPrimitive?.content
+            ?: return@addTool CallToolResult(
+                content = listOf(TextContent(text = "Ошибка: параметр text обязателен")),
+                isError = true
+            )
+
+        val timestamp = LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyyyMMdd_HHmm"))
+        val rawFilename = request.arguments?.get("filename")?.jsonPrimitive?.content
+            ?: "report_$timestamp.txt"
+
+        val safeName = rawFilename.replace(Regex("[^a-zA-Zа-яА-ЯёЁ0-9._-]"), "_")
+        val file = File("reports/$safeName")
+
+        try {
+            file.writeText(text)
+
+            val result = buildString {
+                appendLine("Отчёт сохранён:")
+                appendLine("Файл: ${file.absolutePath}")
+                appendLine("Размер: ${file.length()} байт")
+                appendLine("Время: $timestamp")
+            }
+
+            CallToolResult(content = listOf(TextContent(text = result)))
+        } catch (e: Exception) {
+            CallToolResult(
+                content = listOf(TextContent(text = "Ошибка сохранения: ${e.message}")),
+                isError = true
+            )
+        }
     }
 
     return server
